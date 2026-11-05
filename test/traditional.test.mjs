@@ -129,10 +129,10 @@ await t('out of credits: a plain error that says how to buy more', async () => {
   assert.equal(err.balance, 0)
   assert.equal(err.serverMessage, 'You are out of credits.')
   assert.ok(err.buyUrl.startsWith('mailto:info@murielai.io'))
-  next = () => json(402, { detail: 'Out of credits. Data calls cost 1 credit per 1,000 records returned.' })
+  next = () => json(402, { detail: 'Out of credits. REST API data requests cost 1 credit each (up to 10,000 records).' })
   const d = await getResults({ pwsid: 'IL0316000', apiKey: KEY }).catch((e) => e)
   assert.ok(d instanceof MurielCreditsError && d.balance === undefined)
-  assert.match(d.serverMessage, /1,000 records/)
+  assert.match(d.serverMessage, /10,000 records/)
 })
 
 await t('redirects are not followed', async () => {
@@ -184,73 +184,31 @@ await t('the ESM build loads too', async () => {
   assert.equal(typeof esm.getResults, 'function')
 })
 
-// ---- limit: null and limits over 1,000 page for you ----------------------
+// ---- one request per call, and looping with page.next() / cursor ----------
 
-// A fake server holding `total` records that pages like the API.
+const MAX = 10_000
+// A fake offset-paged server (system, state, address routes).
 function paged(total, cap) {
   return () => {
     const u = new URL(last().url)
     const off = Number(u.searchParams.get('offset') ?? 0), lim = Number(u.searchParams.get('limit'))
-    assert.ok(lim <= 1000, 'the API rejects a limit over 1,000')
+    assert.ok(lim <= MAX, 'the API rejects a limit over 10,000')
     const k = Math.max(0, Math.min(lim, total - off))
     const more = off + k < total
     const capped = cap !== undefined && more && off + lim >= cap
-    return json(200, { records: Array.from({ length: k }, (_, i) => ({ i: off + i })),
-                       pagination: { has_more: more && !capped, offset_limit_reached: capped,
+    return json(200, { records: Array.from({ length: k }, (_, i) => ({ i: off + i })), total_records: total,
+                       pagination: { offset: off, has_more: more && !capped, offset_limit_reached: capped,
                                      max_offset: cap ?? 1_000_000 } })
   }
 }
-const pages = () => sent.map((s) => { const u = new URL(s.url)
-  return [Number(u.searchParams.get('offset') ?? 0), Number(u.searchParams.get('limit'))] })
-
-await t('limit: null returns a whole system', async () => {
-  sent = []; next = paged(2_500)
-  const rows = await getResults({ pwsid: 'IL0316000', limit: null, apiKey: KEY })
-  assert.equal(rows.length, 2_500)
-  assert.deepEqual(rows.map((r) => r.i), [...Array(2_500).keys()])
-  assert.deepEqual(pages(), [[0, 1000], [1000, 1000], [2000, 1000]])
-})
-
-await t('limit left out is still the default (100)', async () => {
-  sent = []; next = paged(2_500)
-  const rows = await getResults({ pwsid: 'IL0316000', apiKey: KEY })
-  assert.equal(rows.length, 100); assert.equal(sent.length, 1)
-})
-
-await t('a limit over 1,000 is fetched in pages and stops there', async () => {
-  sent = []; next = paged(5_000)
-  const rows = await getResults({ pwsid: 'IL0316000', limit: 2_500, apiKey: KEY })
-  assert.equal(rows.length, 2_500)
-  assert.deepEqual(pages(), [[0, 1000], [1000, 1000], [2000, 500]])
-})
-
-await t('paging starts from the offset given', async () => {
-  sent = []; next = paged(2_500)
-  const rows = await getResults({ pwsid: 'IL0316000', limit: null, offset: 1_500, apiKey: KEY })
-  assert.equal(rows.length, 1_000); assert.equal(rows[0].i, 1_500)
-})
-
-await t('a state query stops at the offset cap and says so', async () => {
-  sent = []; next = paged(50_000, 3_000)
-  const warned = []; const warn = console.warn; console.warn = (m) => warned.push(String(m))
-  try {
-    const rows = await getResults({ state: 'IL', analyte: 'Lead', limit: null, apiKey: KEY })
-    assert.equal(rows.length, 3_000)
-  } finally { console.warn = warn }
-  assert.match(warned.join(' '), /Stopped at 3,000 records/)
-})
-
-await t('limit 0 is refused', async () => {
-  await assert.rejects(getResults({ pwsid: 'IL0316000', limit: 0, apiKey: KEY }), MurielValidationError)
-})
-
-// ---- contaminant feeds: every record by default, through the API's cursor ----
+// A fake feed route paging with next_cursor (the position, as a string).
 function cursorFeed(total, failOnceAt = null) {
   let failed = false
   return () => {
     const u = new URL(last().url)
     const at = Number(u.searchParams.get('cursor') ?? 0), lim = Number(u.searchParams.get('limit'))
-    assert.ok(lim <= 1000, 'the API rejects a limit over 1,000')
+    assert.ok(lim <= MAX, 'the API rejects a limit over 10,000')
+    assert.equal(u.searchParams.get('offset'), null, 'a cursor route is never sent an offset')
     if (failOnceAt !== null && at === failOnceAt && !failed) {
       failed = true
       return json(429, { detail: 'Rate limit: 60 requests a minute per key.' })
@@ -260,59 +218,117 @@ function cursorFeed(total, failOnceAt = null) {
       pagination: { has_more: more, next_cursor: more ? String(at + k) : null } })
   }
 }
-const cursors = () => sent.map(s => new URL(s.url).searchParams.get('cursor'))
+const param = (s, k) => new URL(s.url).searchParams.get(k)
 
-await t('a feed returns every record when no limit is given', async () => {
-  sent = []; next = cursorFeed(2_500)
-  const rows = await getLead({ apiKey: KEY })
-  assert.deepEqual(rows.map(r => r.i), Array.from({ length: 2_500 }, (_, i) => i))
-  assert.deepEqual(cursors(), [null, '1000', '2000'])
-  assert.ok(sent.every(s => new URL(s.url).pathname === '/api/v1/records/lead'))
+await t('a feed is one request of at most 10,000', async () => {
+  sent = []; next = cursorFeed(25_000)
+  const page = await getLead({ apiKey: KEY })
+  assert.equal(sent.length, 1); assert.equal(param(sent[0], 'limit'), '10000')
+  assert.ok(Array.isArray(page)); assert.equal(page.length, MAX)
+  assert.equal(page.hasMore, true); assert.equal(page.nextCursor, '10000')
 })
 
-await t('a feed with limit: null is the same', async () => {
-  sent = []; next = cursorFeed(1_200)
-  const rows = await getLead({ limit: null, apiKey: KEY })
-  assert.equal(rows.length, 1_200); assert.equal(sent.length, 2)
+await t('next() continues with the same filters, one request a page', async () => {
+  sent = []; next = cursorFeed(25_000)
+  let page = await getLead({ minConcentration: 0.015, apiKey: KEY })
+  const rows = [...page]
+  while (page.hasMore) { page = await page.next(); rows.push(...page) }
+  assert.deepEqual(rows.map(r => r.i), Array.from({ length: 25_000 }, (_, i) => i))
+  assert.deepEqual(sent.map(s => param(s, 'cursor')), [null, '10000', '20000'])
+  assert.ok(sent.every(s => param(s, 'min_concentration') === '0.015'))
+  assert.equal(page.nextCursor, null); assert.equal((await page.next()).length, 0)
 })
 
-await t('a feed limit stops there, and filters go on every page', async () => {
-  sent = []; next = cursorFeed(5_000)
-  const rows = await getLead({ limit: 1_500, minConcentration: 0.015, apiKey: KEY })
-  assert.equal(rows.length, 1_500)
-  assert.deepEqual(sent.map(s => [new URL(s.url).searchParams.get('cursor'), new URL(s.url).searchParams.get('limit')]),
-    [[null, '1000'], ['1000', '500']])
-  assert.ok(sent.every(s => new URL(s.url).searchParams.get('min_concentration') === '0.015'))
+await t('the cursor option does what next() does', async () => {
+  sent = []; next = cursorFeed(25_000)
+  const page = await getLead({ cursor: '20000', apiKey: KEY })
+  assert.equal(param(sent[0], 'cursor'), '20000'); assert.equal(page.length, 5_000); assert.equal(page.hasMore, false)
 })
 
-await t('a rate-limited page is retried, not lost', async () => {
-  sent = []; next = cursorFeed(2_500, 1000)
+await t('a limit over 10,000 is refused and says how to loop', async () => {
+  sent = []
+  await assert.rejects(getLead({ limit: 50_000, apiKey: KEY }), (e) => e instanceof MurielValidationError && /page\.next\(\)/.test(e.message))
+  await assert.rejects(getResults({ pwsid: 'IL0316000', limit: 10_001, apiKey: KEY }), MurielValidationError)
+  await assert.rejects(sdk.getLatest({ limit: 20_000, apiKey: KEY }), MurielValidationError)
+  assert.equal(sent.length, 0)
+})
+
+await t('limit: null is one full page, with a warning', async () => {
+  sent = []; next = cursorFeed(25_000)
+  const warned = []; const warn = console.warn; console.warn = (m) => warned.push(String(m))
+  let page
+  try { page = await getLead({ limit: null, apiKey: KEY }) } finally { console.warn = warn }
+  assert.equal(sent.length, 1); assert.equal(page.length, MAX); assert.equal(page.hasMore, true)
+  assert.match(warned.join(' '), /no longer fetches every record/)
+})
+
+await t('limit left out is still the default (100)', async () => {
+  sent = []; next = paged(2_500)
+  const rows = await getResults({ pwsid: 'IL0316000', apiKey: KEY })
+  assert.equal(rows.length, 100); assert.equal(sent.length, 1)
+})
+
+await t('a system pages by offset and knows its total', async () => {
+  sent = []; next = paged(15_000)
+  const first = await getResults({ pwsid: 'IL0316000', limit: MAX, apiKey: KEY })
+  const second = await first.next()
+  assert.equal(param(sent[0], 'offset'), null); assert.equal(param(sent[1], 'offset'), '10000')
+  assert.equal(first.total, 15_000); assert.equal(first.nextCursor, 'offset:10000')
+  assert.equal(second.length, 5_000); assert.equal(second[0].i, 10_000); assert.equal(second.hasMore, false)
+})
+
+await t('paging starts from the offset given', async () => {
+  sent = []; next = paged(5_000)
+  const first = await getResults({ pwsid: 'IL0316000', limit: 1_000, offset: 1_500, apiKey: KEY })
+  const second = await first.next()
+  assert.equal(first[0].i, 1_500); assert.equal(second[0].i, 2_500)
+})
+
+await t('a state query stops at the offset cap and says so', async () => {
+  sent = []; next = paged(500_000, 100_000)
+  const warned = []; const warn = console.warn; console.warn = (m) => warned.push(String(m))
+  let page
+  try {
+    page = await getResults({ state: 'IL', analyte: 'Lead', limit: MAX, cursor: 'offset:90000', apiKey: KEY })
+  } finally { console.warn = warn }
+  assert.equal(page.length, MAX); assert.equal(page.hasMore, false)
+  assert.match(warned.join(' '), /paging limit/)
+})
+
+await t('limit 0 is refused', async () => {
+  await assert.rejects(getResults({ pwsid: 'IL0316000', limit: 0, apiKey: KEY }), MurielValidationError)
+})
+
+await t('a rate-limited request is retried, not lost', async () => {
+  sent = []; next = cursorFeed(2_500, 0)
   const st = globalThis.setTimeout
   globalThis.setTimeout = (fn) => st(fn, 0)
   try {
-    const rows = await sdk.getPfas({ apiKey: KEY })
-    assert.equal(rows.length, 2_500); assert.equal(sent.length, 4)
+    const page = await sdk.getPfas({ apiKey: KEY })
+    assert.equal(page.length, 2_500); assert.equal(sent.length, 2)
   } finally { globalThis.setTimeout = st }
 })
 
-await t('an older server without a cursor gives one page, not a loop', async () => {
+await t('an older server without a cursor gives one page', async () => {
   sent = []
   next = () => json(200, { records: Array.from({ length: 1000 }, (_, i) => ({ i })), pagination: null })
-  const rows = await getLead({ apiKey: KEY })
-  assert.equal(rows.length, 1000); assert.equal(sent.length, 1)
+  const page = await getLead({ apiKey: KEY })
+  assert.equal(page.length, 1000); assert.equal(sent.length, 1); assert.equal(page.hasMore, false)
 })
 
 await t('an analyte-group query follows the cursor', async () => {
-  sent = []; next = cursorFeed(2_100)
-  const rows = await getResults({ analyteGroup: 'pfas', limit: null, apiKey: KEY })
-  assert.equal(rows.length, 2_100)
+  sent = []; next = cursorFeed(12_100)
+  const first = await getResults({ analyteGroup: 'pfas', limit: MAX, apiKey: KEY })
+  const second = await first.next()
+  assert.equal(first.length, MAX); assert.equal(second.length, 2_100)
   assert.equal(new URL(last().url).pathname, '/api/v1/records/group/pfas')
+  assert.equal(param(last(), 'cursor'), '10000')
 })
 
 await t('getLatest still returns the newest 100 by default', async () => {
   sent = []; next = () => json(200, { records: [] })
-  await sdk.getLatest({ apiKey: KEY })
-  assert.equal(new URL(last().url).searchParams.get('limit'), '100'); assert.equal(sent.length, 1)
+  const page = await sdk.getLatest({ apiKey: KEY })
+  assert.equal(param(last(), 'limit'), '100'); assert.equal(sent.length, 1); assert.equal(page.hasMore, false)
 })
 
 await t('a feed limit of 0 is refused', async () => {
@@ -320,12 +336,15 @@ await t('a feed limit of 0 is refused', async () => {
 })
 
 await t('a rate-limit error says how long to wait', async () => {
+  // Retries off for this one: it is about the error the last try raises.
+  const tries = sdk.rateLimit.tries; sdk.rateLimit.tries = 1
   next = () => json(429, { detail: 'Rate limit: 60 requests a minute per key.' }, { 'retry-after': '20' })
   await assert.rejects(getResults({ pwsid: 'IL0316000', apiKey: KEY }),
     (e) => e instanceof MurielRateLimitError && e.retryAfter === 20 && e.statusCode === 429)
   next = () => json(429, { detail: 'Rate limit.' })
   await assert.rejects(getResults({ pwsid: 'IL0316000', apiKey: KEY }),
     (e) => e instanceof MurielRateLimitError && e.retryAfter === undefined)
+  sdk.rateLimit.tries = tries
 })
 
 console.log(`${n} passed`)

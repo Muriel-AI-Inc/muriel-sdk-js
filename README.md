@@ -210,7 +210,33 @@ current results.
 | `getStateFacilities()`, `getFacilityGeocoding()` | Facilities with a location, where states publish them |
 | `MurielClient` | `get()` and `post()` on any route, with the key, timeouts and errors handled |
 
-Up to 1,000 records per call; page with `offset`. Monitoring requirements and
+### One request per call, and how to get more
+
+Every data function makes **one request: up to 10,000 records for 1 credit**,
+whatever the limit. Feeds such as `getLead()` return up to 10,000 by default;
+`getResults()` returns 100 unless you ask for more. What comes back is a `Page`,
+an array of records with `hasMore`, `nextCursor` and `next()` attached, so a
+bigger pull is a loop you can see, one credit a page:
+
+```ts
+import { getLead } from '@muriel-ai/sdk'
+
+let page = await getLead({ detectionsOnly: true })   // up to 10,000 records, 1 credit
+const rows = [...page]
+while (page.hasMore) {
+  page = await page.next()                           // the next 10,000, 1 credit
+  rows.push(...page)
+}
+```
+
+`page.next()` repeats the call with the same options from where the last page
+ended; passing `cursor: page.nextCursor` does the same thing. A limit over
+10,000 is refused with that loop in the error. Narrow a query (`detectionsOnly`,
+`minConcentration`, `startDate`, an analyte) to need fewer pages. A state query
+pages up to 100,000 records deep; one system (`pwsid`) pages through its whole
+record.
+
+Monitoring requirements and
 violation records (`getRequirements`, `getViolations`) are not available yet;
 ask the agent about monitoring gaps and exceedances instead.
 
@@ -225,8 +251,10 @@ One balance of credits on your Muriel account covers all three:
 
 - **An agent question**, in the app or from code, is metered on the work it
   takes: typically 1–3 credits, never more than 8.
-- **Data calls**, through the connector's tools or the REST API, cost 1 credit
-  per 1,000 records returned, added up across calls. A call that returns
+- **REST API data requests** (the functions above) cost 1 credit each, up to
+  10,000 records. A request that returns nothing is free.
+- **The connector's tool calls** cost 1 credit per 1,000 records returned,
+  added up across calls. A call that returns
   nothing is free.
 
 Every account gets 8 free credits a month, usable on any of them. For more,

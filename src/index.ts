@@ -4,6 +4,8 @@ export { Agent, query } from './agent.js'
 export type { AgentOptions, QueryOptions, QueryCallOptions } from './agent.js'
 
 export { getResults } from './endpoints/results.js'
+export { MAX_RECORDS, rateLimit } from './paging.js'
+export type { Page } from './paging.js'
 export {
   getLatest, getLead, getPfas, getColiform, getNitrate,
   getDbps, getArsenic, getManganese, getVocs,

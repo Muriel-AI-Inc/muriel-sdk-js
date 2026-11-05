@@ -1,8 +1,7 @@
 import { MurielClient, type ClientOptions, type QueryParams } from '../client.js'
-import type { WaterQualityRecord, RecordsResponse } from '../models.js'
 import { ANALYTE_GROUPS, type AnalyteGroup } from '../config.js'
 import { MurielValidationError } from '../errors.js'
-import { PAGE_SIZE, extractRecords, fetchPages } from '../paging.js'
+import { checkLimit, fetchPage, type Page } from '../paging.js'
 
 export interface GetResultsOptions extends ClientOptions {
   /** Public Water System ID */
@@ -30,25 +29,27 @@ export interface GetResultsOptions extends ClientOptions {
   /** Microbial: 'P' = present, 'A' = absent */
   presenceIndicator?: 'P' | 'A'
   /**
-   * Number of records (default 100). `null` returns every matching record, and a
-   * limit over 1,000 is fetched in pages of 1,000: the SDK pages for you. One
-   * system (pwsid) pages through its whole record; a state, group or address
-   * query stops at the API's 10,000-record offset limit with a console warning.
-   * Billed like any pull: 1 credit per 1,000 records.
+   * Number of records: default 100, at most 10,000. One call is ONE request and
+   * 1 credit, whatever the limit. For more, loop on the Page it returns:
+   * `while (page.hasMore) page = await page.next()`. One system (pwsid) pages
+   * through its whole record; a state query goes 100,000 records deep; an
+   * address query is one page.
    */
   limit?: number | null
-  /** Pagination offset */
+  /** Records to skip before the first page. */
   offset?: number
+  /** `nextCursor` from the previous page, to continue from it. */
+  cursor?: string
   /** 'all' includes the historical archive; 'recent' is the current window. Default depends on the route. */
   era?: 'all' | 'recent'
 }
 
 
-export async function getResults(options: GetResultsOptions): Promise<WaterQualityRecord[]> {
+export async function getResults(options: GetResultsOptions): Promise<Page> {
   const {
     pwsid, address, radiusMiles = 10, state, analyte, analyteGroup,
     startDate, endDate, detectionsOnly, minConcentration,
-    geocodedOnly, presenceIndicator, limit = 100, offset = 0, era,
+    geocodedOnly, presenceIndicator, offset = 0, era, cursor,
     apiKey, baseUrl, timeoutMs,
   } = options
 
@@ -91,14 +92,8 @@ export async function getResults(options: GetResultsOptions): Promise<WaterQuali
     throw new MurielValidationError('Give at least one of: pwsid, address, state, or analyteGroup.')
   }
 
-  if (limit !== null && !(limit >= 1)) {
-    throw new MurielValidationError('limit must be at least 1, or null for every record.')
-  }
-  if (limit !== null && limit <= PAGE_SIZE) {
-    const data = await client.get(endpoint, { ...params, limit, ...(offset && { offset }) })
-    return extractRecords(data)
-  }
-
-  // limit null (everything) or over one page: fetch PAGE_SIZE at a time.
-  return fetchPages(client, endpoint, params, limit, offset)
+  const limit = checkLimit(options.limit, 100)
+  if (offset) params['offset'] = offset
+  return fetchPage(client, endpoint, params, limit, cursor,
+    (next) => getResults({ ...options, cursor: next }))
 }

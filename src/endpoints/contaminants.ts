@@ -1,17 +1,18 @@
 import { MurielClient, type ClientOptions, type QueryParams } from '../client.js'
-import type { WaterQualityRecord, RecordsResponse } from '../models.js'
-import { MurielValidationError } from '../errors.js'
-import { fetchPages } from '../paging.js'
+import type { RecordsResponse } from '../models.js'
+import { MAX_RECORDS, checkLimit, extractRecords, fetchPage, makePage, type Page } from '../paging.js'
 
 /** Options for the national contaminant feeds (getLead, getPfas, ...). */
 export interface FeedOptions extends ClientOptions {
   /**
-   * Maximum records to return. Left out, or null: EVERY matching record,
-   * fetched 1,000 at a time (1 credit per 1,000 records). Nationwide feeds can
-   * be large: narrow them (era, detectionsOnly, minConcentration, geocodedOnly)
-   * or pass a limit. getLatest is the exception: its default is 100, max 1,000.
+   * Records to return: up to 10,000, the default. One call is ONE request and
+   * 1 credit, whatever the limit. For more, loop on the Page it returns:
+   * `while (page.hasMore) page = await page.next()`. Narrow a feed (era,
+   * detectionsOnly, minConcentration, geocodedOnly) to need fewer pages.
    */
   limit?: number | null
+  /** `nextCursor` from the previous page, to continue from it. */
+  cursor?: string
   /** 'recent' (newest first, the default) or 'oldest'. */
   sort?: 'recent' | 'oldest'
   /** Only results above zero and not reported as non-detects. */
@@ -31,15 +32,13 @@ export interface FeedOptions extends ClientOptions {
 }
 
 function feed(path: string) {
-  return async function (options: FeedOptions = {}): Promise<WaterQualityRecord[]> {
+  const fn = async function (options: FeedOptions = {}): Promise<Page> {
     const {
-      limit = null, sort, detectionsOnly, minConcentration, excludeCensored,
-      geocodedOnly, analyte, presenceIndicator, era, apiKey, baseUrl, timeoutMs,
+      sort, detectionsOnly, minConcentration, excludeCensored,
+      geocodedOnly, analyte, presenceIndicator, era, apiKey, baseUrl, timeoutMs, cursor,
     } = options
+    const limit = checkLimit(options.limit, MAX_RECORDS)
     const client = new MurielClient({ apiKey, baseUrl, timeoutMs })
-    if (limit !== null && !(limit >= 1)) {
-      throw new MurielValidationError('limit must be at least 1, or null for every record.')
-    }
     const params: QueryParams = {
       ...(sort && { sort }),
       ...(detectionsOnly && { detections_only: true }),
@@ -50,18 +49,25 @@ function feed(path: string) {
       ...(presenceIndicator && { presence_indicator: presenceIndicator }),
       ...(era && { era }),
     }
-    return fetchPages(client, `/api/v1/records/${path}`, params, limit)
+    return fetchPage(client, `/api/v1/records/${path}`, params, limit, cursor,
+      (next) => fn({ ...options, cursor: next }))
   }
+  return fn
 }
 
-/** The most recent results nationwide, any contaminant: the newest `limit` (default 100, max 1,000). */
+/**
+ * The most recent results nationwide, any contaminant: the newest `limit`
+ * (default 100, max 10,000), one request, 1 credit. No next page: use a feed
+ * (getLead, getPfas, ...) to page through one contaminant.
+ */
 export async function getLatest(
   options: Pick<FeedOptions, 'apiKey' | 'baseUrl' | 'timeoutMs'> & { limit?: number } = {},
-): Promise<WaterQualityRecord[]> {
-  const { limit = 100, apiKey, baseUrl, timeoutMs } = options
+): Promise<Page> {
+  const { apiKey, baseUrl, timeoutMs } = options
+  const limit = checkLimit(options.limit, 100)
   const client = new MurielClient({ apiKey, baseUrl, timeoutMs })
   const data = await client.get<RecordsResponse>('/api/v1/records/latest', { limit })
-  return (data.records ?? []) as WaterQualityRecord[]
+  return makePage(extractRecords(data))
 }
 
 /** Lead results nationwide. */
