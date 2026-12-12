@@ -2,6 +2,7 @@ import { MurielClient, type ClientOptions, type QueryParams } from '../client.js
 import { ANALYTE_GROUPS, type AnalyteGroup } from '../config.js'
 import { MurielValidationError } from '../errors.js'
 import { checkLimit, fetchPage, type Page } from '../paging.js'
+import { addedParams } from '../added.js'
 
 export interface GetResultsOptions extends ClientOptions {
   /** Public Water System ID */
@@ -20,6 +21,15 @@ export interface GetResultsOptions extends ClientOptions {
   startDate?: string
   /** Filter to date (YYYY-MM-DD) */
   endDate?: string
+  /**
+   * Only results the state first published on or after this day, by
+   * `date_added`: 'YYYY-MM-DD' or a Date. The way to ask "what is new since I
+   * last looked". Results published before Muriel began watching the state
+   * have no date_added and are left out.
+   */
+  addedSince?: string | Date
+  /** Only results first published on or before this day ('YYYY-MM-DD' or a Date). */
+  addedUntil?: string | Date
   /** Only return detected results */
   detectionsOnly?: boolean
   /** Minimum concentration value */
@@ -48,7 +58,7 @@ export interface GetResultsOptions extends ClientOptions {
 export async function getResults(options: GetResultsOptions): Promise<Page> {
   const {
     pwsid, address, radiusMiles = 10, state, analyte, analyteGroup,
-    startDate, endDate, detectionsOnly, minConcentration,
+    startDate, endDate, addedSince, addedUntil, detectionsOnly, minConcentration,
     geocodedOnly, presenceIndicator, offset = 0, era, cursor,
     apiKey, baseUrl, timeoutMs,
   } = options
@@ -59,10 +69,12 @@ export async function getResults(options: GetResultsOptions): Promise<Page> {
   if (era !== undefined && era !== 'all' && era !== 'recent') {
     throw new MurielValidationError("era must be 'all' or 'recent'.")
   }
+  const added = addedParams(addedSince, addedUntil)
   const client = new MurielClient({ apiKey, baseUrl, timeoutMs })
 
   const params: QueryParams = {
     ...(analyte && { result_analyte_name: analyte }),
+    ...added,
     ...(startDate && { start_date: startDate }),
     ...(endDate && { end_date: endDate }),
     ...(detectionsOnly && { detections_only: true }),

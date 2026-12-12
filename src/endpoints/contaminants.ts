@@ -1,6 +1,7 @@
 import { MurielClient, type ClientOptions, type QueryParams } from '../client.js'
 import type { RecordsResponse } from '../models.js'
 import { MAX_RECORDS, checkLimit, extractRecords, fetchPage, makePage, type Page } from '../paging.js'
+import { addedParams } from '../added.js'
 
 /** Options for the national contaminant feeds (getLead, getPfas, ...). */
 export interface FeedOptions extends ClientOptions {
@@ -29,6 +30,15 @@ export interface FeedOptions extends ClientOptions {
   presenceIndicator?: 'P' | 'A'
   /** 'recent' (default: the window states currently publish) or 'all' (with the archive). */
   era?: 'recent' | 'all'
+  /**
+   * Only results the state first published on or after this day, by
+   * `date_added`: 'YYYY-MM-DD' or a Date. The way to ask "what is new since I
+   * last looked". Results published before Muriel began watching the state
+   * have no date_added and are left out.
+   */
+  addedSince?: string | Date
+  /** Only results first published on or before this day ('YYYY-MM-DD' or a Date). */
+  addedUntil?: string | Date
 }
 
 function feed(path: string) {
@@ -36,8 +46,10 @@ function feed(path: string) {
     const {
       sort, detectionsOnly, minConcentration, excludeCensored,
       geocodedOnly, analyte, presenceIndicator, era, apiKey, baseUrl, timeoutMs, cursor,
+      addedSince, addedUntil,
     } = options
     const limit = checkLimit(options.limit, MAX_RECORDS)
+    const added = addedParams(addedSince, addedUntil)
     const client = new MurielClient({ apiKey, baseUrl, timeoutMs })
     const params: QueryParams = {
       ...(sort && { sort }),
@@ -48,6 +60,7 @@ function feed(path: string) {
       ...(analyte && { result_analyte_name: analyte }),
       ...(presenceIndicator && { presence_indicator: presenceIndicator }),
       ...(era && { era }),
+      ...added,
     }
     return fetchPage(client, `/api/v1/records/${path}`, params, limit, cursor,
       (next) => fn({ ...options, cursor: next }))

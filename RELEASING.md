@@ -83,3 +83,7 @@ in the browser (2FA). The workflow will then skip that version.
   trusted publisher wasn't set up. Published by hand from tag `v0.2.5`; the
   trusted publisher was then configured and the workflow now upgrades npm
   before publishing.
+- **0.4.0** (draft): `date_added`, `date_added_earliest`, `date_added_latest` on
+  `WaterQualityRecord`; `addedSince`/`addedUntil` (string or `Date`) on
+  `getResults()` and every feed, kept by `page.next()`, validated before any
+  request (`MurielValidationError`).

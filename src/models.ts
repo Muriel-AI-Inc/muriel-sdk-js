@@ -20,6 +20,17 @@ export interface WaterQualityRecord {
   result_latitude?: number
   result_longitude?: number
   result_address?: string
+  /**
+   * Day the state first published this result, 'YYYY-MM-DD'. When Muriel's
+   * checks of the state were more than a day apart, the midpoint of that
+   * window, which date_added_earliest and date_added_latest bound. null for
+   * results the state had published before Muriel began watching it.
+   */
+  date_added?: string | null
+  /** Earliest day the result can have been published ('YYYY-MM-DD'); null unless estimated. */
+  date_added_earliest?: string | null
+  /** Latest day the result can have been published ('YYYY-MM-DD'); null unless estimated. */
+  date_added_latest?: string | null
   /** 'recent' (the window states currently publish) or 'historical'. */
   era?: string
   /** Address searches: miles from the address (0 for the system serving it). */

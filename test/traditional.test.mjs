@@ -56,6 +56,41 @@ await t('address sends the radius', async () => {
   assert.equal(u.searchParams.get('radius_miles'), '5')
 })
 
+await t('addedSince and addedUntil are sent as dates', async () => {
+  await getResults({ state: 'ga', addedSince: '2026-12-01', addedUntil: new Date(2026, 11, 10), apiKey: KEY })
+  let u = new URL(last().url)
+  assert.equal(u.searchParams.get('added_since'), '2026-12-01')
+  assert.equal(u.searchParams.get('added_until'), '2026-12-10')
+  await getResults({ pwsid: 'GA1230087', addedSince: '2026-12-03T09:30:00Z', apiKey: KEY })
+  u = new URL(last().url)
+  assert.equal(u.searchParams.get('added_since'), '2026-12-03')
+  assert.equal(u.searchParams.get('added_until'), null)
+})
+
+await t('every feed takes addedSince, and next() keeps it', async () => {
+  for (const name of ['getLead', 'getPfas', 'getColiform', 'getNitrate', 'getDbps',
+                      'getArsenic', 'getManganese', 'getVocs']) {
+    await sdk[name]({ limit: 5, addedSince: '2026-12-01', apiKey: KEY })
+    assert.equal(new URL(last().url).searchParams.get('added_since'), '2026-12-01', name)
+  }
+  next = () => json(200, { records: [{ pwsid: 'GA1' }], pagination: { has_more: true, next_cursor: 'abc' } })
+  const page = await getLead({ limit: 1, addedSince: '2026-12-01', apiKey: KEY })
+  next = () => json(200, { records: [] })
+  await page.next()
+  const u = new URL(last().url)
+  assert.equal(u.searchParams.get('added_since'), '2026-12-01')
+  assert.equal(u.searchParams.get('cursor'), 'abc')
+})
+
+await t('a bad addedSince is refused before any request', async () => {
+  const before = sent.length
+  for (const bad of ['12/01/2026', 'yesterday', '2026-13-01', '2026-02-30', new Date('nope')]) {
+    await assert.rejects(getResults({ state: 'GA', addedSince: bad, apiKey: KEY }), MurielValidationError)
+  }
+  await assert.rejects(getLead({ addedUntil: 'soon', apiKey: KEY }), MurielValidationError)
+  assert.equal(sent.length, before)
+})
+
 await t('bad arguments are refused before any request', async () => {
   const before = sent.length
   await assert.rejects(getResults({ apiKey: KEY }), MurielValidationError)

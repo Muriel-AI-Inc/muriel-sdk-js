@@ -201,6 +201,32 @@ publish, `"historical"` for the archive. Pass `era: 'all'` to include history in
 the national feeds, or `era: 'recent'` to limit a system or state query to
 current results.
 
+### What's new since you last looked: `date_added`
+
+Every record also carries `date_added`: the day the state first published the
+result. A sample collected on 3 November can appear on the state's site weeks
+later, so the collection date can't tell you what's new. `date_added` can.
+Filter on it with `addedSince` and `addedUntil` (`'YYYY-MM-DD'` or a `Date`),
+on `getResults()` and every contaminant feed:
+
+```ts
+import { getResults, getLead } from '@muriel-ai/sdk'
+
+// Everything Georgia published in the last week
+const weekAgo = new Date(Date.now() - 7 * 24 * 3600 * 1000)
+const week = await getResults({ state: 'GA', addedSince: weekAgo, limit: 10_000 })
+
+// New lead results nationwide since 1 December, one page at a time
+let page = await getLead({ addedSince: '2026-12-01' })
+while (page.hasMore) page = await page.next()   // keeps addedSince
+```
+
+When Muriel's checks of a state were more than a day apart, `date_added` is the
+middle of that gap, and `date_added_earliest` and `date_added_latest` bound it;
+otherwise those two are `null`. Results a state had already published before
+Muriel began watching it have `date_added: null`, and the `addedSince` and
+`addedUntil` filters leave them out.
+
 | Function | What it returns |
 |---|---|
 | `getResults()` | Results by system, state, analyte group or address, with filters for dates, detections, concentration and analyte |
