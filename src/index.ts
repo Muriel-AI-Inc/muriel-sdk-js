@@ -10,6 +10,7 @@ export {
   getLatest, getLead, getPfas, getColiform, getNitrate,
   getDbps, getArsenic, getManganese, getVocs,
 } from './endpoints/contaminants.js'
+export { getExceedances } from './endpoints/exceedances.js'
 export { getSystems } from './endpoints/systems.js'
 export {
   getStateFacilities, getStateSamplingPoints,
@@ -20,6 +21,9 @@ export { getRequirements } from './endpoints/requirements.js'
 
 export type { GetResultsOptions } from './endpoints/results.js'
 export type { FeedOptions } from './endpoints/contaminants.js'
+export type {
+  GetExceedancesOptions, Exceedance, ExceedanceType, ExceedanceFilter,
+} from './endpoints/exceedances.js'
 export type { GetSystemsOptions } from './endpoints/systems.js'
 export type {
   Geocoding, Facility, SamplingPoint, StateListOptions,

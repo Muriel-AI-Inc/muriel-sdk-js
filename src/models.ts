@@ -33,6 +33,8 @@ export interface WaterQualityRecord {
   date_added_latest?: string | null
   /** 'recent' (the window states currently publish) or 'historical'. */
   era?: string
+  /** On getExceedances records only: the federal limit this result exceeded. */
+  exceedance?: import('./endpoints/exceedances.js').Exceedance
   /** Address searches: miles from the address (0 for the system serving it). */
   distance_miles?: number
   /** Address searches: 'sample' (its own coordinates) or 'service_area'. */

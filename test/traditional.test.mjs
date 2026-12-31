@@ -382,4 +382,38 @@ await t('a rate-limit error says how long to wait', async () => {
   sdk.rateLimit.tries = tries
 })
 
+await t('getExceedances goes to its route with its filters, and next() keeps them', async () => {
+  const hit = { pwsid: 'TX1010013', result_analyte_name: 'E. COLI',
+    exceedance: { type: 'e_coli_positive', standard: 'Escherichia coli (E. coli)' } }
+  next = () => json(200, { records: [hit], pagination: { has_more: true, next_cursor: 'c1' } })
+  const page = await sdk.getExceedances({ state: 'tx', type: ['e_coli', 'MCL'], contaminant: 'E. coli',
+    startDate: new Date(2026, 0, 1), addedSince: '2026-12-01', era: 'all', limit: 50, apiKey: KEY })
+  const u = new URL(last().url)
+  assert.equal(u.pathname, '/api/v1/records/exceedances')
+  assert.equal(u.searchParams.get('state'), 'TX')
+  assert.equal(u.searchParams.get('type'), 'e_coli,mcl')
+  assert.equal(u.searchParams.get('contaminant'), 'E. coli')
+  assert.equal(u.searchParams.get('start_date'), '2026-01-01')
+  assert.equal(u.searchParams.get('added_since'), '2026-12-01')
+  assert.equal(u.searchParams.get('era'), 'all')
+  assert.equal(u.searchParams.get('limit'), '50')
+  assert.equal(u.searchParams.get('sort'), 'recent')
+  assert.equal(page[0].exceedance.type, 'e_coli_positive')
+  assert.equal(page.hasMore, true)
+  next = () => json(200, { records: [], pagination: { has_more: false, next_cursor: null } })
+  await page.next()
+  const v = new URL(last().url)
+  assert.equal(v.searchParams.get('cursor'), 'c1')
+  assert.equal(v.searchParams.get('type'), 'e_coli,mcl')
+})
+
+await t('getExceedances refuses a bad type, state, era or date without a request', async () => {
+  for (const bad of [{ type: 'smcl' }, { state: 'Texas' }, { era: 'old' }, { startDate: '12/01/2026' }, { sort: 'none' }]) {
+    const before = sent.length
+    await assert.rejects(sdk.getExceedances({ apiKey: KEY, ...bad }),
+      (e) => e instanceof MurielValidationError, JSON.stringify(bad))
+    assert.equal(sent.length, before, JSON.stringify(bad))
+  }
+})
+
 console.log(`${n} passed`)
